@@ -23,9 +23,16 @@ struct Reference {
     int decl_line;
 };
 
+struct Uninitialized {
+    std::string name;
+    int line;
+};
+
 std::vector<Declaration> all_declarations;
 std::vector<std::vector<int>> scopes_stack;
 std::vector<Reference> all_references;
+std::vector<bool> defined;
+std::vector<Uninitialized> all_uninit;
 
 bool decl_error = false;
 bool type_error = false;
@@ -59,7 +66,7 @@ void record_decl_error(std::string type, std::string name);
 void record_type_error(int line, std::string constraint);
 void declare(Token t, VarType type);
 int lookup(std::string name);
-VarType reference(Token t);
+VarType reference(Token t, bool is_used);
 VarType check_binary(Token op, VarType t1, VarType t2);
 VarType check_not(Token op, VarType t1);
 void check_assign(int line, VarType ltype, VarType rtype);
@@ -163,11 +170,15 @@ void parse_stmt(){
 
 void parse_assign_stmt(){
     Token lhs = expect(ID);
-    VarType ltype = reference(lhs);
+    VarType ltype = reference(lhs, false);
     expect(EQUAL);
     VarType rtype = parse_expr();
     expect(SEMICOLON);
     check_assign(lhs.line_no, ltype, rtype);
+
+
+    int i = lookup(lhs.lexeme);
+    if (i != -1) defined[i] = true;
 }
 
 void parse_while_stmt(){
@@ -176,6 +187,8 @@ void parse_while_stmt(){
     VarType con_t = parse_condition();
     if (con_t != T_ERR && con_t != T_BOOL) record_type_error(t.line_no, "C10");
     expect(RPAREN);
+
+    std::vector<bool> copy_def = defined;
     if (peek1 == LBRACE) {
         expect(LBRACE);
         parse_stmt_list();
@@ -183,6 +196,8 @@ void parse_while_stmt(){
     }
     else if (peek1 == ID || peek1 == WHILE) parse_stmt();
     else syntax_error();
+
+    defined = copy_def;
 }
 
 VarType parse_expr(){
@@ -287,7 +302,7 @@ VarType parse_primary(){
     case FALSE:
         return parse_bool_const();
     case ID:
-        return reference(expect(ID));
+        return reference(expect(ID), true);
     case NUM:
         expect(NUM);
         return T_INT;
@@ -306,7 +321,7 @@ VarType parse_primary(){
 VarType parse_arithmetic_primary(){
     switch (peek1) {
     case ID:
-        return reference(expect(ID));
+        return reference(expect(ID), true);
     case NUM:
         expect(NUM);
         return T_INT;
@@ -329,7 +344,7 @@ VarType parse_boolean_primary(){
     case FALSE:
         return parse_bool_const();
     case ID:
-        return reference(expect(ID));
+        return reference(expect(ID), true);
     default:
         syntax_error();
         return T_ERR;
@@ -370,6 +385,7 @@ void declare(Token t, VarType type) {
     }
 
     all_declarations.push_back({ t.lexeme, type, t.line_no, false });
+    defined.push_back(false);
     scopes_stack.back().push_back(all_declarations.size() - 1);
 }
 
@@ -384,7 +400,7 @@ int lookup(std::string name) {
     return -1;
 }
 
-VarType reference(Token t) {
+VarType reference(Token t, bool is_used) {
     int i = lookup(t.lexeme);
     if (i == -1) {
         record_decl_error("1.2", t.lexeme);
@@ -392,6 +408,9 @@ VarType reference(Token t) {
     }
     all_declarations[i].used = true;
     all_references.push_back({ t.lexeme, t.line_no, all_declarations[i].line });
+
+    if (is_used && !defined[i]) all_uninit.push_back({ t.lexeme, t.line_no });
+
     return all_declarations[i].type;
 }
 
@@ -493,6 +512,13 @@ int main()
         if (!d.used) { printf("ERROR CODE 1.3 %s\n", d.name.c_str()); return 0; }
 
     if (type_error) { printf("%s\n", type_error_msg.c_str()); return 0; }
+
+    if (!all_uninit.empty()) {
+        for (Uninitialized& i : all_uninit) {
+            printf("UNINITIALIZED %s %d\n", i.name.c_str(), i.line);
+        }
+        return 0;
+    }
 
     for (Reference& r : all_references)
         printf("%s %d %d\n", r.name.c_str(), r.ref_line, r.decl_line);
