@@ -1,6 +1,7 @@
 #include "lexer.h"
 #include <stdio.h>
 #include <cstdlib>
+#include <string>
 
 LexicalAnalyzer lexer;
 
@@ -27,7 +28,9 @@ std::vector<std::vector<int>> scopes_stack;
 std::vector<Reference> all_references;
 
 bool decl_error = false;
+bool type_error = false;
 std::string decl_error_msg;
+std::string type_error_msg;
 
 void syntax_error();
 Token expect(TokenType);
@@ -41,21 +44,26 @@ void parse_stmt_list();
 void parse_stmt();
 void parse_assign_stmt();
 void parse_while_stmt();
-void parse_expr();
-void parse_arithmetic_expr();
-void parse_boolean_expr();
-void parse_arithmetic_operator();
-void parse_binary_boolean_operator();
-void parse_relational_operator();
-void parse_primary();
-void parse_arithmetic_primary();
-void parse_boolean_primary();
-void parse_bool_const();
-void parse_condition();
+VarType parse_expr();
+VarType parse_arithmetic_expr();
+VarType parse_boolean_expr();
+Token parse_arithmetic_operator();
+Token parse_binary_boolean_operator();
+Token parse_relational_operator();
+VarType parse_primary();
+VarType parse_arithmetic_primary();
+VarType parse_boolean_primary();
+VarType parse_bool_const();
+VarType parse_condition();
 void record_decl_error(std::string type, std::string name);
+void record_type_error(int line, std::string constraint);
 void declare(Token t, VarType type);
 int lookup(std::string name);
-void reference(Token t);
+VarType reference(Token t);
+VarType check_binary(Token op, VarType t1, VarType t2);
+VarType check_not(Token op, VarType t1);
+void check_assign(int line, VarType ltype, VarType rtype);
+bool is_numeric(VarType t);
 
 void syntax_error() {
     printf("Syntax Error &!#@\n");
@@ -154,16 +162,19 @@ void parse_stmt(){
 }
 
 void parse_assign_stmt(){
-    reference(expect(ID));
+    Token lhs = expect(ID);
+    VarType ltype = reference(lhs);
     expect(EQUAL);
-    parse_expr();
+    VarType rtype = parse_expr();
     expect(SEMICOLON);
+    check_assign(lhs.line_no, ltype, rtype);
 }
 
 void parse_while_stmt(){
-    expect(WHILE);
+    Token t = expect(WHILE);
     expect(LPAREN);
-    parse_condition();
+    VarType con_t = parse_condition();
+    if (con_t != T_ERR && con_t != T_BOOL) record_type_error(t.line_no, "C10");
     expect(RPAREN);
     if (peek1 == LBRACE) {
         expect(LBRACE);
@@ -174,173 +185,180 @@ void parse_while_stmt(){
     else syntax_error();
 }
 
-void parse_expr(){
-    if (peek1 == PLUS || peek1 == MINUS || peek1 == MULT || peek1 == DIV) parse_arithmetic_expr();
-    else if (peek1 == AND || peek1 == OR || peek1 == XOR || peek1 == GREATER || peek1 == GTEQ || peek1 == LESS || peek1 == NOTEQUAL || peek1 == LTEQ || peek1 == NOT) parse_boolean_expr();
-    else if (peek1 == ID || peek1 == NUM || peek1 == REALNUM || peek1 == STRING_CONSTANT || peek1 == TRUE || peek1 == FALSE) parse_primary();
+VarType parse_expr(){
+    if (peek1 == PLUS || peek1 == MINUS || peek1 == MULT || peek1 == DIV) return parse_arithmetic_expr();
+    else if (peek1 == AND || peek1 == OR || peek1 == XOR || peek1 == GREATER || peek1 == GTEQ || peek1 == LESS || peek1 == NOTEQUAL || peek1 == LTEQ || peek1 == NOT) return parse_boolean_expr();
+    else if (peek1 == ID || peek1 == NUM || peek1 == REALNUM || peek1 == STRING_CONSTANT || peek1 == TRUE || peek1 == FALSE) return parse_primary();
     else syntax_error();
+    return T_ERR;
 }
 
-void parse_arithmetic_expr(){
+VarType parse_arithmetic_expr(){
     if (peek1 == PLUS || peek1 == MINUS || peek1 == MULT || peek1 == DIV) {
-        parse_arithmetic_operator();
-        parse_arithmetic_expr();
-        parse_arithmetic_expr();
+        Token op = parse_arithmetic_operator();
+        VarType t1 = parse_arithmetic_expr();
+        VarType t2 = parse_arithmetic_expr();
+        return check_binary(op, t1, t2);
     }
-    else if (peek1 == ID || peek1 == NUM || peek1 == REALNUM || peek1 == STRING_CONSTANT) parse_arithmetic_primary();
+    else if (peek1 == ID || peek1 == NUM || peek1 == REALNUM || peek1 == STRING_CONSTANT) return parse_arithmetic_primary();
     else syntax_error();
+    return T_ERR;
 }
 
-void parse_boolean_expr(){
+VarType parse_boolean_expr(){
     if (peek1 == NOT) {
-        expect(NOT);
-        parse_boolean_expr();
+        Token op = expect(NOT);
+        VarType t = parse_boolean_expr();
+        return check_not(op, t);
     }
     else if (peek1 == GREATER || peek1 == GTEQ || peek1 == LESS || peek1 == NOTEQUAL || peek1 == LTEQ) {
-        parse_relational_operator();
-        parse_expr();
-        parse_expr();
+        Token op = parse_relational_operator();
+        VarType t1 = parse_expr();
+        VarType t2 = parse_expr();
+        return check_binary(op, t1, t2);
     }
     else if (peek1 == AND || peek1 == OR || peek1 == XOR) {
-        parse_binary_boolean_operator();
-        parse_boolean_expr();
-        parse_boolean_expr();
+        Token op = parse_binary_boolean_operator();
+        VarType t1 = parse_boolean_expr();
+        VarType t2 = parse_boolean_expr();
+        return check_binary(op, t1, t2);
     }
-    else if (peek1 == ID || peek1 == TRUE || peek1 == FALSE) parse_boolean_primary();
+    else if (peek1 == ID || peek1 == TRUE || peek1 == FALSE) return parse_boolean_primary();
     else syntax_error();
+    return T_ERR;
 }
 
-void parse_arithmetic_operator(){
+Token parse_arithmetic_operator(){
     switch (peek1) {
     case PLUS:
-        expect(PLUS);
-        break;
+        return expect(PLUS);
     case MINUS:
-        expect(MINUS);
-        break;
+        return expect(MINUS);
     case MULT:
-        expect(MULT);
-        break;
+        return expect(MULT);
     case DIV:
-        expect(DIV);
-        break;
+        return expect(DIV);
     default:
         syntax_error();
+        return Token();
     }
 }
 
-void parse_binary_boolean_operator(){
+Token parse_binary_boolean_operator(){
     switch (peek1) {
     case AND:
-        expect(AND);
-        break;
+        return expect(AND);
     case OR:
-        expect(OR);
-        break;
+        return expect(OR);
     case XOR:
-        expect(XOR);
-        break;
+        return expect(XOR);
     default:
         syntax_error();
+        return Token();
     }
 }
 
-void parse_condition(){
-    parse_boolean_expr();
+VarType parse_condition(){
+    return parse_boolean_expr();
 }
 
-void parse_relational_operator(){
+Token parse_relational_operator(){
     switch (peek1) {
     case GREATER:
-        expect(GREATER);
-        break;
+        return expect(GREATER);
     case GTEQ:
-        expect(GTEQ);
-        break;
+        return expect(GTEQ);
     case LESS:
-        expect(LESS);
-        break;
+        return expect(LESS);
     case NOTEQUAL:
-        expect(NOTEQUAL);
-        break;
+        return expect(NOTEQUAL);
     case LTEQ:
-        expect(LTEQ);
-        break;
+        return expect(LTEQ);
     default:
         syntax_error();
+        return Token();
     }
 }
 
-void parse_primary(){
+VarType parse_primary(){
     switch (peek1) {
     case TRUE:
-        parse_bool_const();
-        break;
+        return parse_bool_const();
     case FALSE:
-        parse_bool_const();
-        break;
+        return parse_bool_const();
     case ID:
-        reference(expect(ID));
-        break;
+        return reference(expect(ID));
     case NUM:
         expect(NUM);
-        break;
+        return T_INT;
     case REALNUM:
         expect(REALNUM);
-        break;
+        return T_REAL;
     case STRING_CONSTANT:
         expect(STRING_CONSTANT);
-        break;
+        return T_STR;
     default:
         syntax_error();
+        return T_ERR;
     }
 }
 
-void parse_arithmetic_primary(){
+VarType parse_arithmetic_primary(){
     switch (peek1) {
     case ID:
-        reference(expect(ID));
-        break;
+        return reference(expect(ID));
     case NUM:
         expect(NUM);
-        break;
+        return T_INT;
     case REALNUM:
         expect(REALNUM);
-        break;
+        return T_REAL;
     case STRING_CONSTANT:
         expect(STRING_CONSTANT);
-        break;
+        return T_STR;
     default:
         syntax_error();
+        return T_ERR;
     }
 }
 
-void parse_boolean_primary(){
+VarType parse_boolean_primary(){
     switch (peek1) {
     case TRUE:
-        parse_bool_const();
-        break;
+        return parse_bool_const();
     case FALSE:
-        parse_bool_const();
-        break;
+        return parse_bool_const();
     case ID:
-        reference(expect(ID));
-        break;
+        return reference(expect(ID));
     default:
         syntax_error();
+        return T_ERR;
     }
 }
 
-void parse_bool_const(){
-    if (peek1 == TRUE) expect(TRUE);
-    else if (peek1 == FALSE) expect(FALSE);
+VarType parse_bool_const(){
+    if (peek1 == TRUE) {
+        expect(TRUE);
+        return T_BOOL;
+    }
+    else if (peek1 == FALSE) {
+        expect(FALSE);
+        return T_BOOL;
+    }
     else syntax_error();
+    return T_ERR;
 }
 
 void record_decl_error(std::string type, std::string name) {
     if (decl_error) return;
     decl_error = true;
     decl_error_msg = "ERROR CODE " + type + " " + name;
+}
+
+void record_type_error(int line, std::string constraint) {
+    if (type_error) return;
+    type_error = true;
+    type_error_msg = "TYPE MISMATCH " + std::to_string(line) + " " + constraint;
 }
 
 void declare(Token t, VarType type) {
@@ -366,15 +384,104 @@ int lookup(std::string name) {
     return -1;
 }
 
-void reference(Token t) {
+VarType reference(Token t) {
     int i = lookup(t.lexeme);
     if (i == -1) {
         record_decl_error("1.2", t.lexeme);
-        return;
+        return T_ERR;
     }
     all_declarations[i].used = true;
     all_references.push_back({ t.lexeme, t.line_no, all_declarations[i].line });
+    return all_declarations[i].type;
 }
+
+VarType check_binary(Token op, VarType t1, VarType t2) {
+    if (t1 == T_ERR || t2 == T_ERR) return T_ERR;
+    int line = op.line_no;
+
+    switch (op.token_type) {
+    case PLUS:
+    case MINUS:
+    case MULT:
+    case DIV:
+        if (t1 == T_BOOL || t2 == T_BOOL) {
+            record_type_error(line, "C4");
+            return T_ERR;
+        }
+        if (t1 == T_STR && t2 != T_STR) {
+            record_type_error(line, "C7");
+            return T_ERR;
+        }
+        if (t2 == T_STR && op.token_type == MULT && (t1 != T_STR && t1 != T_INT)) {
+            record_type_error(line, "C8");
+            return T_ERR;
+        }
+        if (t2 == T_STR && op.token_type != MULT && t1 != T_STR) {
+            record_type_error(line, "C8'");
+            return T_ERR;
+        }
+
+        if (t1 == T_STR || t2 == T_STR) return T_STR;
+        if (t1 == T_REAL || t2 == T_REAL) return T_REAL;
+        if (op.token_type == DIV) return T_REAL;
+        return T_INT;
+        break;
+    case AND:
+    case OR:
+    case XOR:
+        if (t1 != T_BOOL || t2 != T_BOOL) {
+            record_type_error(line, "C5");
+            return T_ERR;
+        }
+
+        return T_BOOL;
+        break;
+    case GREATER:
+    case GTEQ:
+    case LESS:
+    case NOTEQUAL:
+    case LTEQ:
+        if ((is_numeric(t1) && !is_numeric(t2)) || (is_numeric(t2) && !is_numeric(t1))) {
+            record_type_error(line, "C9");
+            return T_ERR;
+        }
+        else if (!is_numeric(t1) && (t1 != t2)) {
+            record_type_error(line, "C6");
+            return T_ERR;
+        }
+        
+        return T_BOOL;
+        break;
+    default:
+        break;  
+    }
+
+    return T_ERR;
+}
+
+VarType check_not(Token op, VarType t) {
+    if (t == T_ERR) return T_ERR;
+    if (t != T_BOOL) {
+        record_type_error(op.line_no, "C11");
+        return T_ERR;
+
+    }
+
+    return T_BOOL;
+}
+
+bool is_numeric(VarType t) {
+    return (t == T_INT || t == T_REAL);
+}
+
+void check_assign(int line, VarType ltype, VarType rtype) {
+    if (ltype == T_ERR || rtype == T_ERR) return;
+
+    if ((ltype == T_BOOL || ltype == T_STR) && rtype != ltype) record_type_error(line, "C1");
+    else if (ltype == T_INT && rtype != T_INT && rtype != T_BOOL) record_type_error(line, "C2");
+    else if (ltype == T_REAL && rtype != T_INT && rtype != T_REAL) record_type_error(line, "C3");
+}
+
 
 int main()
 {
@@ -385,7 +492,7 @@ int main()
     for (Declaration& d : all_declarations)
         if (!d.used) { printf("ERROR CODE 1.3 %s\n", d.name.c_str()); return 0; }
 
-    // phases 3 and 4 will go here
+    if (type_error) { printf("%s\n", type_error_msg.c_str()); return 0; }
 
     for (Reference& r : all_references)
         printf("%s %d %d\n", r.name.c_str(), r.ref_line, r.decl_line);
