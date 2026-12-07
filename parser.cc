@@ -7,14 +7,29 @@ LexicalAnalyzer lexer;
 #define peek1 lexer.peek(1).token_type
 #define peek2 lexer.peek(2).token_type
 
+enum VarType { T_INT, T_REAL, T_BOOL, T_STR, T_ERR };
+
+struct Declaration {
+    std::string name;
+    VarType type;
+    int line;
+    bool used;
+};
+
+std::vector<Declaration> all_declarations;
+std::vector<std::vector<int>> scopes_stack;
+
+bool decl_error = false;
+std::string decl_error_msg;
+
 void syntax_error();
 Token expect(TokenType);
 void parse_program();
 void parse_scope();
 void parse_scope_list();
-void parse_id_list();
+void parse_id_list(std::vector<Token>& ids);
 void parse_var_decl();
-void parse_type_name();
+VarType parse_type_name();
 void parse_stmt_list();
 void parse_stmt();
 void parse_assign_stmt();
@@ -30,6 +45,8 @@ void parse_arithmetic_primary();
 void parse_boolean_primary();
 void parse_bool_const();
 void parse_condition();
+void record_decl_error(std::string type, std::string name);
+void declare(Token t, VarType type);
 
 void syntax_error() {
     printf("Syntax Error &!#@\n");
@@ -52,7 +69,9 @@ void parse_program() {
 
 void parse_scope() {
     expect(LBRACE);
+    scopes_stack.push_back({});
     parse_scope_list();
+    scopes_stack.pop_back();
     expect(RBRACE);
 }
 
@@ -71,39 +90,44 @@ void parse_scope_list() {
     else syntax_error();
 }
 
-void parse_id_list(){
-    expect(ID);
+void parse_id_list(std::vector<Token>& ids){
+    ids.push_back(expect(ID));
     if (peek1 == COMMA) {
         expect(COMMA);
-        parse_id_list();
+        parse_id_list(ids);
     }
     else if (peek1 == COLON) return;
     else syntax_error();
 }
 
 void parse_var_decl(){
-    parse_id_list();
+    std::vector<Token> ids;
+    parse_id_list(ids);
     expect(COLON);
-    parse_type_name();
+    VarType type = parse_type_name();
     expect(SEMICOLON);
+    for (Token& t : ids) {
+        declare(t, type);
+    }
 }
 
-void parse_type_name(){
+VarType parse_type_name(){
     switch (peek1) {
     case REAL:
         expect(REAL);
-        break;
+        return T_REAL;
     case INT:
         expect(INT);
-        break;
+        return T_INT;
     case BOOLEAN:
         expect(BOOLEAN);
-        break;
+        return T_BOOL;
     case STRING:
         expect(STRING);
-        break;
+        return T_STR;
     default:
         syntax_error();
+        return T_ERR;
     }
 }
 
@@ -304,7 +328,26 @@ void parse_bool_const(){
     else syntax_error();
 }
 
+void record_decl_error(std::string type, std::string name) {
+    if (decl_error) return;
+    decl_error = true;
+    decl_error_msg = "ERROR CODE " + type + " " + name;
+}
+
+void declare(Token t, VarType type) {
+    for (int i : scopes_stack.back()) {
+        if (all_declarations[i].name == t.lexeme) {
+            record_decl_error("1.1", t.lexeme);
+            return;
+        }
+    }
+
+    all_declarations.push_back({ t.lexeme, type, t.line_no, false });
+    scopes_stack.back().push_back(all_declarations.size() - 1);
+}
+
 int main()
 {
     parse_program();
+    if (decl_error) printf("%s\n", decl_error_msg.c_str());
 }
