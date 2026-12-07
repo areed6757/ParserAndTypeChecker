@@ -16,8 +16,15 @@ struct Declaration {
     bool used;
 };
 
+struct Reference {
+    std::string name;
+    int ref_line;
+    int decl_line;
+};
+
 std::vector<Declaration> all_declarations;
 std::vector<std::vector<int>> scopes_stack;
+std::vector<Reference> all_references;
 
 bool decl_error = false;
 std::string decl_error_msg;
@@ -47,6 +54,8 @@ void parse_bool_const();
 void parse_condition();
 void record_decl_error(std::string type, std::string name);
 void declare(Token t, VarType type);
+int lookup(std::string name);
+void reference(Token t);
 
 void syntax_error() {
     printf("Syntax Error &!#@\n");
@@ -145,7 +154,7 @@ void parse_stmt(){
 }
 
 void parse_assign_stmt(){
-    expect(ID);
+    reference(expect(ID));
     expect(EQUAL);
     parse_expr();
     expect(SEMICOLON);
@@ -271,7 +280,7 @@ void parse_primary(){
         parse_bool_const();
         break;
     case ID:
-        expect(ID);
+        reference(expect(ID));
         break;
     case NUM:
         expect(NUM);
@@ -290,7 +299,7 @@ void parse_primary(){
 void parse_arithmetic_primary(){
     switch (peek1) {
     case ID:
-        expect(ID);
+        reference(expect(ID));
         break;
     case NUM:
         expect(NUM);
@@ -315,7 +324,7 @@ void parse_boolean_primary(){
         parse_bool_const();
         break;
     case ID:
-        expect(ID);
+        reference(expect(ID));
         break;
     default:
         syntax_error();
@@ -346,8 +355,38 @@ void declare(Token t, VarType type) {
     scopes_stack.back().push_back(all_declarations.size() - 1);
 }
 
+int lookup(std::string name) {
+    for (int s = scopes_stack.size() - 1; s >= 0; s--) {
+        for (int i : scopes_stack[s]) {
+            if (all_declarations[i].name == name) {
+                return i;
+            }
+        }
+    }
+    return -1;
+}
+
+void reference(Token t) {
+    int i = lookup(t.lexeme);
+    if (i == -1) {
+        record_decl_error("1.2", t.lexeme);
+        return;
+    }
+    all_declarations[i].used = true;
+    all_references.push_back({ t.lexeme, t.line_no, all_declarations[i].line });
+}
+
 int main()
 {
     parse_program();
-    if (decl_error) printf("%s\n", decl_error_msg.c_str());
+
+    if (decl_error) { printf("%s\n", decl_error_msg.c_str()); return 0; }
+
+    for (Declaration& d : all_declarations)
+        if (!d.used) { printf("ERROR CODE 1.3 %s\n", d.name.c_str()); return 0; }
+
+    // phases 3 and 4 will go here
+
+    for (Reference& r : all_references)
+        printf("%s %d %d\n", r.name.c_str(), r.ref_line, r.decl_line);
 }
